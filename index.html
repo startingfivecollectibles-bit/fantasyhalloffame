@@ -6391,27 +6391,162 @@ function PlayoffNewsletterDoc({ leagueId, roundIdx, eff, games, pgames, trades }
   );
 }
 
+function stretchScenarios(wins2, pf, weeksLeft, firstPairs) {
+  const n = wins2.length;
+  if (n < 2 || n > 14 || weeksLeft < 1 || weeksLeft > 6) return null;
+  const perms = arr => { if (arr.length <= 1) return [arr]; const out = []; arr.forEach((x, i) => { const rest = arr.slice(0, i).concat(arr.slice(i + 1)); perms(rest).forEach(p => out.push([x].concat(p))); }); return out; };
+  const flat = o => { const r = []; for (let i = 0; i + 1 < o.length; i += 2) r.push([o[i], o[i + 1]]); return r; };
+  const pairCache = new Map();
+  const pairingsFor = (v, order) => {
+    const sig = order.map(i => v[i]).join('|') + '#' + order.join('.');
+    let c = pairCache.get(sig); if (c) return c;
+    const groups = []; let i = 0;
+    while (i < n) { let j = i; while (j < n && v[order[j]] === v[order[i]]) j++; groups.push(order.slice(i, j)); i = j; }
+    const pl = groups.map(g => perms(g)); const seen = new Set(); const out = [];
+    const rec = (gi, acc) => {
+      if (gi === groups.length) { const pr = flat(acc); const key = pr.map(p => p[0] < p[1] ? p[0] + '-' + p[1] : p[1] + '-' + p[0]).sort().join(','); if (!seen.has(key)) { seen.add(key); out.push(pr); } return; }
+      pl[gi].forEach(p => rec(gi + 1, acc.concat(p)));
+    };
+    rec(0, []); pairCache.set(sig, out); return out;
+  };
+  const canWin = new Array(n).fill(false), clinch = new Array(n).fill(true), canLast = new Array(n).fill(false), locked = new Array(n).fill(true);
+  const terminal = f => {
+    let mx = -1, mn = 1e9, cmx = 0, cmn = 0;
+    for (let i = 0; i < n; i++) { const x = f[i]; if (x > mx) { mx = x; cmx = 1; } else if (x === mx) cmx++; if (x < mn) { mn = x; cmn = 1; } else if (x === mn) cmn++; }
+    for (let i = 0; i < n; i++) {
+      if (f[i] === mx) canWin[i] = true;
+      if (!(f[i] === mx && cmx === 1)) clinch[i] = false;
+      if (f[i] === mn) canLast[i] = true;
+      if (!(f[i] === mn && cmn === 1)) locked[i] = false;
+    }
+  };
+  const useful = (v, r) => {
+    let mx1 = -1, mx2 = -1, mn1 = 1e9, mn2 = 1e9;
+    for (let i = 0; i < n; i++) { const x = v[i]; if (x > mx1) { mx2 = mx1; mx1 = x; } else if (x > mx2) mx2 = x; if (x < mn1) { mn2 = mn1; mn1 = x; } else if (x < mn2) mn2 = x; }
+    for (let i = 0; i < n; i++) {
+      if (clinch[i] || locked[i]) return true;
+      if (!canWin[i]) { const otherMax = v[i] === mx1 ? mx2 : mx1; if (v[i] + 2 * r >= otherMax) return true; }
+      if (!canLast[i]) { const otherMin = v[i] === mn1 ? mn2 : mn1; if (v[i] <= otherMin + 2 * r) return true; }
+    }
+    return false;
+  };
+  const visited = Array.from({ length: weeksLeft + 1 }, () => new Set());
+  const keyOf = v => v.join(',');
+  const dfs = (v, wk) => {
+    const r = weeksLeft - wk;
+    if (r === 0) { terminal(v); return; }
+    if (!useful(v, r)) return;
+    const k = keyOf(v); if (visited[wk].has(k)) return; visited[wk].add(k);
+    let sets;
+    if (wk === 0 && firstPairs) sets = [firstPairs];
+    else {
+      const order = [...Array(n).keys()].sort((a, b) => v[b] - v[a] || pf[b] - pf[a]);
+      sets = wk === 0 ? [flat(order)] : pairingsFor(v, order);
+    }
+    for (const pr of sets) {
+      const m = pr.length;
+      for (let mask = 0; mask < (1 << m); mask++) {
+        const nv = Int16Array.from(v);
+        for (let q = 0; q < m; q++) nv[((mask >> q) & 1) ? pr[q][0] : pr[q][1]] += 2;
+        dfs(nv, wk + 1);
+      }
+    }
+  };
+  dfs(Int16Array.from(wins2), 0);
+  return { canWin, clinch, canLast, locked };
+}
+
+/* Stretch-run simulation (Jon Bought Dinner): from Week 15 on, each week re-seeds #1 vs #2, #3 vs #4, etc. by record
+   (ties by points). Weeks before that have no known schedule, so each team just wins at its own rate. */
+function simStretch(entries, N, week, firstPairs, force, sims) {
+  const rng = mulberry32(20261208);
+  const n = entries.length;
+  const p = entries.map(e => (e.w + 3) / (e.g + 6));
+  const pf = entries.map(e => e.pf);
+  const idx = {}; entries.forEach((e, i) => { idx[e.id] = i; });
+  const fa = force ? idx[force.win] : -1, fb = force ? idx[force.lose] : -1;
+  const champ = new Array(n).fill(0), lastC = new Array(n).fill(0);
+  sims = sims || 6000;
+  for (let s = 0; s < sims; s++) {
+    const w = entries.map(e => e.w);
+    for (let wk = week; wk <= N; wk++) {
+      const first = wk === week;
+      if (wk >= 15 || (first && firstPairs)) {
+        let pairs;
+        if (first && firstPairs) pairs = firstPairs;
+        else {
+          const order = [...Array(n).keys()].sort((a, b) => w[b] - w[a] || pf[b] - pf[a]);
+          pairs = []; for (let i = 0; i + 1 < n; i += 2) pairs.push([order[i], order[i + 1]]);
+        }
+        pairs.forEach(([a, b]) => {
+          let aw;
+          if (first && force && ((a === fa && b === fb) || (a === fb && b === fa))) aw = (a === fa);
+          else { const pa = p[a] * (1 - p[b]), pb = p[b] * (1 - p[a]); aw = rng() < pa / (pa + pb); }
+          w[aw ? a : b] += 1;
+        });
+      } else {
+        for (let i = 0; i < n; i++) {
+          if (first && force && i === fa) w[i] += 1;
+          else if (first && force && i === fb) { /* forced loss */ }
+          else if (rng() < p[i]) w[i] += 1;
+        }
+      }
+    }
+    let bi = 0, li = 0;
+    for (let i = 1; i < n; i++) {
+      if (w[i] > w[bi] || (w[i] === w[bi] && pf[i] > pf[bi])) bi = i;
+      if (w[i] < w[li] || (w[i] === w[li] && pf[i] < pf[li])) li = i;
+    }
+    champ[bi]++; lastC[li]++;
+  }
+  const out = {};
+  entries.forEach((e, i) => { out[e.id] = { champ: champ[i] / sims, last: lastC[i] / sims }; });
+  return out;
+}
+
 function DinnerNewsletterDoc({ leagueId, week, matchups, eff, games, regGames, trades }) {
   const league = getLeague(leagueId);
   const cfg = LAST_CFG[leagueId];
   const today = new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
-  const table = useMemo(() => seasonTable(games, leagueId), [games, leagueId]);
-  const entries = useMemo(() => oddsEntries(games, leagueId), [games, leagueId]);
+  // Everything here is "as of the start of this week": only games before the selected week count.
+  const gms = useMemo(() => games.filter(g => g.week < week), [games, week]);
+  const table = useMemo(() => seasonTable(gms, leagueId), [gms, leagueId]);
+  const entries = useMemo(() => oddsEntries(gms, leagueId), [gms, leagueId]);
   const playedMax = games.filter(g => g.league === leagueId).reduce((m, g) => Math.max(m, g.week), 0);
   const N = Math.max(regGames || cfg.games, playedMax);
   const reseed = week > 14;
   const leagueIds = new Set(entries.map(e => e.id));
   const pairs = useMemo(() => {
     if (!reseed) return matchups.filter(m => m.a && m.b && leagueIds.has(m.a) && leagueIds.has(m.b)).map(m => ({ a: m.a, b: m.b }));
-    const before = seasonTable(games.filter(g => g.week < week), leagueId);
-    const ids = before.map(r => r.id);
+    const ids = table.map(r => r.id);
     entries.forEach(e => { if (!ids.includes(e.id)) ids.push(e.id); });
     const out = [];
     for (let i = 0; i + 1 < ids.length; i += 2) out.push({ a: ids[i], b: ids[i + 1], rA: i + 1, rB: i + 2 });
     return out;
-  }, [reseed, matchups, games, week, leagueId, entries]);
-  const base = useMemo(() => (entries.length > 1 ? simDinner(entries, N, cfg.seedGames, null) : null), [entries, N]);
-  const byMatch = useMemo(() => pairs.map(p => (base ? dinnerMatchup(entries, N, cfg.seedGames, p.a, p.b) : null)), [pairs, base, entries, N]);
+  }, [reseed, matchups, week, leagueId, entries, table]);
+  // Manual pairings only matter for Week 14 and earlier; they must cover every team to be usable.
+  const idxOf = useMemo(() => { const m = {}; entries.forEach((e, i) => { m[e.id] = i; }); return m; }, [entries]);
+  const firstPairs = useMemo(() => {
+    if (reseed) return null;
+    if (pairs.length * 2 !== entries.length) return null;
+    return pairs.map(p => [idxOf[p.a], idxOf[p.b]]);
+  }, [reseed, pairs, entries, idxOf]);
+  const base = useMemo(() => (entries.length > 1 ? simStretch(entries, N, week, firstPairs, null) : null), [entries, N, week, firstPairs]);
+  const byMatch = useMemo(() => pairs.map(p => {
+    if (!base) return null;
+    const win = simStretch(entries, N, week, firstPairs, { win: p.a, lose: p.b });
+    const lose = simStretch(entries, N, week, firstPairs, { win: p.b, lose: p.a });
+    const side = (me, W, L) => ({ lastNow: base[me].last, lastWin: W[me].last, lastLose: L[me].last, champNow: base[me].champ, champWin: W[me].champ, champLose: L[me].champ });
+    return { a: side(p.a, win, lose), b: side(p.b, lose, win) };
+  }), [pairs, base, entries, N, week, firstPairs]);
+
+  // Exact check over every possible set of results (including the weekly re-seeding) from Week 14 on.
+  const weeksLeft = N - week + 1;
+  const scen = useMemo(() => {
+    if (week < 14 || weeksLeft < 1 || weeksLeft > 6 || entries.length < 2) return null;
+    if (week === 14 && !firstPairs) return null;
+    try { return stretchScenarios(entries.map(e => Math.round(e.w * 2)), entries.map(e => e.pf), weeksLeft, week === 14 ? firstPairs : null); } catch (e) { return null; }
+  }, [entries, week, weeksLeft, firstPairs]);
 
   const rows = entries.map(e => {
     const t = table.find(x => x.id === e.id);
@@ -6422,8 +6557,14 @@ function DinnerNewsletterDoc({ leagueId, week, matchups, eff, games, regGames, t
     const others = rows.filter(o => o.id !== r.id);
     const bestOther = Math.max(...others.map(o => o.w)), bestOtherMax = Math.max(...others.map(o => o.maxW));
     r.rank = i + 1;
-    r.title = r.w > bestOtherMax ? 'clinched' : r.maxW < bestOther ? 'out' : 'alive';
-    r.dinner = others.some(o => o.maxW < r.w) ? 'safe' : r.maxW < Math.min(...others.map(o => o.w)) ? 'locked' : 'mix';
+    const k = scen ? entries.findIndex(e => e.id === r.id) : -1;
+    if (scen && k >= 0) {
+      r.title = scen.clinch[k] ? 'clinched' : !scen.canWin[k] ? 'out' : 'alive';
+      r.dinner = scen.locked[k] ? 'locked' : !scen.canLast[k] ? 'safe' : 'mix';
+    } else {
+      r.title = r.w > bestOtherMax ? 'clinched' : r.maxW < bestOther ? 'out' : 'alive';
+      r.dinner = others.some(o => o.maxW < r.w) ? 'safe' : r.maxW < Math.min(...others.map(o => o.w)) ? 'locked' : 'mix';
+    }
   });
   const alive = rows.filter(r => r.title !== 'out'), out = rows.filter(r => r.title === 'out');
   const mix = rows.filter(r => r.dinner !== 'safe');
@@ -6474,7 +6615,7 @@ function DinnerNewsletterDoc({ leagueId, week, matchups, eff, games, regGames, t
         <div>{alive.map(r => <span key={r.id} style={chip(r.title === 'clinched' ? '#fdf8e8' : '#e0efff', r.title === 'clinched' ? '#a67b22' : '#0e74de')}>{r.title === 'clinched' ? '🏆 ' : ''}{mgrName(r.id)}</span>)}</div>
         <div style={{ fontSize: '12px', margin: '8px 0 4px' }}><strong>⚫ Eliminated from the title ({out.length}):</strong></div>
         <div>{out.length ? out.map(r => <span key={r.id} style={chip('#f1f5f9', '#64748b')}>{mgrName(r.id)}</span>) : <span style={small}>Nobody is mathematically out yet.</span>}</div>
-        <div style={small}>Eliminated = can no longer reach the leader's current win total, even by winning out. A tie for the best record still counts as alive.</div>
+        <div style={small}>{scen ? 'Eliminated = no combination of results, including the weekly re-seeding (#1 plays #2, #3 plays #4…), can get them to the best record. A possible tie for first still counts as alive.' : "Eliminated = can no longer reach the leader's current win total even by winning out. The weekly re-seeding is factored in starting at Week 14."}</div>
       </div>
 
       <div className="nl-avoid" style={{ marginBottom: '18px' }}>
@@ -6497,7 +6638,7 @@ function DinnerNewsletterDoc({ leagueId, week, matchups, eff, games, regGames, t
             ))}
           </tbody>
         </table>
-        <div style={small}>Based on a {N}-game season. Max Wins = current wins plus every remaining game.</div>
+        <div style={small}>Season length: {N} games. Max Wins = current wins plus every remaining game.</div>
       </div>
 
       <div style={{ marginBottom: '18px' }}>

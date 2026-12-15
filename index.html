@@ -6137,12 +6137,19 @@ function roundLabel(cfgRound) {
   return w.length > 1 ? `Weeks ${w[0]}–${w[w.length - 1]}` : `Week ${w[0]}`;
 }
 
-function PlayoffNewsletterDoc({ leagueId, roundIdx, eff, games, pgames, trades }) {
+function PlayoffNewsletterDoc({ leagueId, roundIdx, leg, eff, games, pgames, trades }) {
   const league = getLeague(leagueId);
   const cfg = BRACKET_CFG[leagueId];
   const br = useMemo(() => buildBracket(leagueId, games, pgames), [leagueId, games, pgames]);
   const odds = useMemo(() => (br && !br.incomplete ? simBracket(leagueId, games, pgames) : null), [leagueId, games, pgames, br]);
   const stat = useMemo(() => playoffScoreStats(leagueId, games, pgames), [leagueId, games, pgames]);
+  // title odds as they stood before the previous round was played (for the "How the Field Changed" section)
+  const oddsBefore = useMemo(() => {
+    if (!br || br.incomplete || !(roundIdx > 0) || !(leg === 0 || leg === undefined)) return null;
+    const pr = br.rounds[roundIdx - 1];
+    if (!pr) return null;
+    return simBracket(leagueId, games, pgames.filter(g => !(g.type === 'P' && g.week >= pr.weeks[0])));
+  }, [leagueId, games, pgames, br, roundIdx, leg]);
   const today = new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
   const h2 = { fontFamily: 'Cinzel, serif', color: '#0f172a', fontSize: '15px', margin: '0 0 8px', borderBottom: '2px solid #c99a2e', paddingBottom: '4px', letterSpacing: '0.04em' };
   const card = { border: '1px solid #cfe2ff', borderRadius: '8px', padding: '12px', marginBottom: '10px', background: '#fff' };
@@ -6159,6 +6166,8 @@ function PlayoffNewsletterDoc({ leagueId, roundIdx, eff, games, pgames, trades }
   const ri = Math.min(Math.max(roundIdx, 0), br.rounds.length - 1);
   const round = br.rounds[ri];
   const prev = ri > 0 ? br.rounds[ri - 1] : null;
+  const legI = Math.min(Math.max(leg || 0, 0), round.weeks.length - 1);
+  const mid = legI > 0;
   const seedOf = br.seedOf;
   const seedRow = id => br.seeds.find(s => s.id === id);
   const lgStat = id => eff.stats.find(s => s.managerId === id && s.league === leagueId) || {};
@@ -6169,7 +6178,7 @@ function PlayoffNewsletterDoc({ leagueId, roundIdx, eff, games, pgames, trades }
   const consWeeks = prev ? prev.weeks : [];
   const consGames = pgames.filter(g => g.league === leagueId && g.type === 'C' && consWeeks.includes(g.week));
   const roundWeeksAll = round.weeks;
-  const tradeList = (trades || []).filter(t => t.league === leagueId && t.week >= round.weeks[0] - 1 && t.week <= round.weeks[round.weeks.length - 1]).sort(tradeSort);
+  const tradeList = (trades || []).filter(t => t.league === leagueId && t.week >= round.weeks[legI] - 1 && t.week <= round.weeks[legI]).sort(tradeSort);
 
   const TeamLine = ({ id, tot, win, lose }) => (
     <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', padding: '3px 6px', fontSize: '12px', background: win ? '#fdf8e8' : '#f8fafc', borderLeft: win ? '3px solid #c99a2e' : '3px solid transparent', opacity: lose ? 0.55 : 1, fontWeight: win ? 700 : 500 }}>
@@ -6192,8 +6201,8 @@ function PlayoffNewsletterDoc({ leagueId, roundIdx, eff, games, pgames, trades }
       <div className="nl-avoid" style={{ textAlign: 'center', borderBottom: '3px double #c99a2e', paddingBottom: '14px', marginBottom: '18px' }}>
         <div style={{ fontSize: '11px', letterSpacing: '0.2em', color: '#a67b22', textTransform: 'uppercase' }}>Fantasy Sports Hall of Fame &amp; Museum</div>
         <div style={{ fontFamily: 'Cinzel, serif', fontSize: '26px', fontWeight: 700, margin: '6px 0' }}>{league ? league.name : ''}</div>
-        <div style={{ display: 'inline-block', background: 'linear-gradient(#e5b93f,#c99a2e)', color: '#fff', fontFamily: 'Cinzel, serif', letterSpacing: '0.25em', fontSize: '11px', padding: '3px 14px', borderRadius: '999px', margin: '2px 0 6px' }}>PLAYOFF EDITION</div>
-        <div style={{ fontFamily: 'Cinzel, serif', fontSize: '18px', color: '#0e74de' }}>{round.name} · {roundLabel(round)}</div>
+        <div style={{ display: 'inline-block', background: 'linear-gradient(#e5b93f,#c99a2e)', color: '#fff', fontFamily: 'Cinzel, serif', letterSpacing: '0.25em', fontSize: '11px', padding: '3px 14px', borderRadius: '999px', margin: '2px 0 6px' }}>{mid ? 'PLAYOFF UPDATE' : 'PLAYOFF EDITION'}</div>
+        <div style={{ fontFamily: 'Cinzel, serif', fontSize: '18px', color: '#0e74de' }}>{mid ? `${round.name} · Week ${round.weeks[legI]} (after Week ${round.weeks[legI - 1]})` : `${round.name} · ${roundLabel(round)}`}</div>
         <div style={small}>{today}</div>
       </div>
 
@@ -6205,16 +6214,70 @@ function PlayoffNewsletterDoc({ leagueId, roundIdx, eff, games, pgames, trades }
         </div>
       )}
 
-      {prev && (
+      {prev && !mid && (
         <div className="nl-avoid" style={{ marginBottom: '18px' }}>
-          <h2 style={h2}>{prev.name} Results</h2>
-          {prev.matches.filter(m => m.status === 'done').map((m, i) => (
-            <div key={i} style={{ fontSize: '12px', padding: '4px 0', borderBottom: '1px dashed #e2e8f0' }}>
-              <strong>{sd(m.winner)}{mgrName(m.winner)}</strong> {num2(m.winner === m.a ? m.aTot : m.bTot)} def. {sd(m.loser)}{mgrName(m.loser)} {num2(m.winner === m.a ? m.bTot : m.aTot)}
-              {prev.weeks.length > 1 ? <span style={small}> (two-week total)</span> : null}
-            </div>
-          ))}
-          {prev.matches.every(m => m.status !== 'done') && <p style={small}>Results not entered yet.</p>}
+          <h2 style={h2}>Looking Back: {prev.name} Scoreboard</h2>
+          {prev.byes && <div style={{ ...small, marginBottom: '6px' }}>First-round byes: {prev.byes.map(id => `(${seedOf[id]}) ${mgrName(id)}`).join(' and ')}</div>}
+          {prev.matches.map((m, i) => {
+            const done = m.status === 'done';
+            const row = (id, wk, tot, win) => (
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', padding: '3px 6px', fontSize: '12px', background: win ? '#fdf8e8' : '#f8fafc', borderLeft: win ? '3px solid #c99a2e' : '3px solid transparent', fontWeight: win ? 700 : 500, opacity: done && !win ? 0.6 : 1 }}>
+                <span>{sd(id)}{mgrName(id)}{win ? ' ✓' : ''}</span>
+                <span>{prev.weeks.length > 1 ? prev.weeks.map(w => (wk[w] !== undefined ? num2(wk[w]) : '—')).join(' + ') + ' = ' : ''}{m.played ? num2(tot) : '—'}</span>
+              </div>
+            );
+            const upset = done && seedOf[m.winner] > seedOf[m.loser];
+            return (
+              <div key={i} style={{ border: '1px solid #cfe2ff', borderRadius: '6px', marginBottom: '8px', overflow: 'hidden' }}>
+                {row(m.a, m.aWk, m.aTot, done && m.winner === m.a)}
+                {row(m.b, m.bWk, m.bTot, done && m.winner === m.b)}
+                <div style={{ ...small, padding: '2px 6px' }}>{done ? `Margin ${num2(Math.abs(m.aTot - m.bTot))}${prev.weeks.length > 1 ? ' · two-week total' : ''}${upset ? ' · 🚨 Upset' : ''}` : 'Results not entered yet'}</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {prev && !mid && prev.matches.some(m => m.status === 'done') && (
+        <div className="nl-avoid" style={{ marginBottom: '18px' }}>
+          <h2 style={h2}>How the Field Changed</h2>
+          <div style={{ fontSize: '12px', marginBottom: '4px' }}><strong>✅ Moving on:</strong> {[...(prev.byes || []), ...prev.matches.filter(m => m.status === 'done').map(m => m.winner)].map(id => `(${seedOf[id]}) ${mgrName(id)}`).join(' · ')}</div>
+          <div style={{ fontSize: '12px', marginBottom: '8px' }}><strong>💀 Eliminated:</strong> {prev.matches.filter(m => m.status === 'done').map(m => `(${seedOf[m.loser]}) ${mgrName(m.loser)}`).join(' · ')}</div>
+          {oddsBefore && odds && (
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+              <thead><tr style={{ textAlign: 'left', color: '#64748b', borderBottom: '1px solid #cfe2ff' }}>
+                {['Title odds', 'Before ' + prev.name, 'Now', 'Change'].map(h => <th key={h} style={{ padding: '4px 6px' }}>{h}</th>)}
+              </tr></thead>
+              <tbody>
+                {br.seeds.filter(s2 => oddsBefore[s2.id].champ > 0).sort((x, y) => odds[y.id].champ - odds[x.id].champ).map(s2 => {
+                  const b0 = oddsBefore[s2.id].champ * 100, a0 = odds[s2.id].champ * 100, d = a0 - b0, outNow = outMap[s2.id];
+                  return (
+                    <tr key={s2.id} style={{ borderBottom: '1px solid #eef2f7', opacity: outNow ? 0.55 : 1 }}>
+                      <td style={{ padding: '3px 6px' }}>({s2.seed}) {mgrName(s2.id)}</td>
+                      <td style={{ padding: '3px 6px' }}>{b0.toFixed(1)}%</td>
+                      <td style={{ padding: '3px 6px' }}>{outNow ? 'Out' : a0.toFixed(1) + '%'}</td>
+                      <td style={{ padding: '3px 6px', color: outNow ? '#64748b' : d >= 0 ? '#15803d' : '#b91c1c' }}>{outNow ? '—' : (d >= 0 ? '▲ ' : '▼ ') + Math.abs(d).toFixed(1)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
+      {mid && (
+        <div className="nl-avoid" style={{ marginBottom: '18px' }}>
+          <h2 style={h2}>After Week {round.weeks[legI - 1]}</h2>
+          {round.matches.filter(m => m.a && m.b && m.played > 0).map((m, i) => {
+            const d = m.aTot - m.bTot, lead = d >= 0 ? m.a : m.b, trail = d >= 0 ? m.b : m.a;
+            return (
+              <div key={i} style={{ fontSize: '12px', padding: '4px 0', borderBottom: '1px dashed #e2e8f0' }}>
+                {d === 0 ? <span><strong>{mgrName(m.a)}</strong> and <strong>{mgrName(m.b)}</strong> are tied at {num2(m.aTot)}</span> : <span><strong>{sd(lead)}{mgrName(lead)}</strong> leads {sd(trail)}{mgrName(trail)} {num2(Math.max(m.aTot, m.bTot))}–{num2(Math.min(m.aTot, m.bTot))}</span>}
+              </div>
+            );
+          })}
+          {round.matches.every(m => !(m.played > 0)) && <p style={small}>Week {round.weeks[legI - 1]} scores aren't entered yet.</p>}
         </div>
       )}
 
@@ -6293,7 +6356,13 @@ function PlayoffNewsletterDoc({ leagueId, roundIdx, eff, games, pgames, trades }
                 </div>
               )}
               {round.weeks.length > 1 && m.played > 0 && m.status !== 'done' && (
-                <div style={{ marginTop: '6px', fontSize: '12px', color: '#334155' }}><strong>After Week {round.weeks[0]}:</strong> {mgrName(m.a)} {num2(m.aTot)} – {num2(m.bTot)} {mgrName(m.b)}</div>
+                <div style={{ marginTop: '6px', fontSize: '12px', color: '#334155' }}>
+                  {round.weeks.filter(w => m.aWk[w] !== undefined).map(w => <div key={w}><strong>Week {w}:</strong> {mgrName(m.a)} {num2(m.aWk[w])} – {num2(m.bWk[w])} {mgrName(m.b)}</div>)}
+                  {m.aTot === m.bTot ? <div>Tied going into Week {round.weeks[m.played]}.</div> : (() => {
+                    const lead = m.aTot > m.bTot ? m.a : m.b, trail = lead === m.a ? m.b : m.a, gap = Math.abs(m.aTot - m.bTot);
+                    return <div><strong>{mgrName(lead)}</strong> leads by {num2(gap)}. {mgrName(trail)} must outscore {mgrName(lead)} by more than {num2(gap)} in Week {round.weeks[m.played]} to advance.</div>;
+                  })()}
+                </div>
               )}
               <div style={{ marginTop: '8px', fontSize: '12px', color: '#334155' }}>
                 {h ? (
@@ -6391,7 +6460,7 @@ function PlayoffNewsletterDoc({ leagueId, roundIdx, eff, games, pgames, trades }
   );
 }
 
-function stretchScenarios(wins2, pf, weeksLeft, firstPairs) {
+function stretchScenarios(wins2, pf, weeksLeft, firstPairs, forced) {
   const n = wins2.length;
   if (n < 2 || n > 14 || weeksLeft < 1 || weeksLeft > 6) return null;
   const perms = arr => { if (arr.length <= 1) return [arr]; const out = []; arr.forEach((x, i) => { const rest = arr.slice(0, i).concat(arr.slice(i + 1)); perms(rest).forEach(p => out.push([x].concat(p))); }); return out; };
@@ -6445,7 +6514,9 @@ function stretchScenarios(wins2, pf, weeksLeft, firstPairs) {
     }
     for (const pr of sets) {
       const m = pr.length;
+      const fk = forced && wk === 0 ? pr.findIndex(q => (q[0] === forced.w && q[1] === forced.l) || (q[0] === forced.l && q[1] === forced.w)) : -1;
       for (let mask = 0; mask < (1 << m); mask++) {
+        if (fk >= 0 && (((mask >> fk) & 1) ? pr[fk][0] : pr[fk][1]) !== forced.w) continue;
         const nv = Int16Array.from(v);
         for (let q = 0; q < m; q++) nv[((mask >> q) & 1) ? pr[q][0] : pr[q][1]] += 2;
         dfs(nv, wk + 1);
@@ -6547,6 +6618,16 @@ function DinnerNewsletterDoc({ leagueId, week, matchups, eff, games, regGames, t
     if (week === 14 && !firstPairs) return null;
     try { return stretchScenarios(entries.map(e => Math.round(e.w * 2)), entries.map(e => e.pf), weeksLeft, week === 14 ? firstPairs : null); } catch (e) { return null; }
   }, [entries, week, weeksLeft, firstPairs]);
+
+  const branches = useMemo(() => {
+    if (!scen || week < 15) return null;
+    const w2 = entries.map(e => Math.round(e.w * 2)), pfs = entries.map(e => e.pf);
+    return pairs.map(p => {
+      const ia = idxOf[p.a], ib = idxOf[p.b];
+      const run = (wi, li) => { try { return stretchScenarios(w2, pfs, weeksLeft, null, { w: wi, l: li }); } catch (e) { return null; } };
+      return { a: run(ia, ib), b: run(ib, ia) };
+    });
+  }, [scen, week, pairs, entries, idxOf, weeksLeft]);
 
   const rows = entries.map(e => {
     const t = table.find(x => x.id === e.id);
@@ -6670,15 +6751,38 @@ function DinnerNewsletterDoc({ leagueId, week, matchups, eff, games, regGames, t
                 {stakes.length > 0 && <div style={{ color: '#a67b22' }}>{stakes.join(' · ')}</div>}
               </div>
               {o && (
-                <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #cfe2ff', fontSize: '12px', color: '#334155' }}>
-                  <div style={{ fontWeight: 700, color: '#0e74de', marginBottom: '3px' }}>What a win is worth</div>
-                  {[['a', p.a], ['b', p.b]].map(([k, id]) => (
-                    <div key={k} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
-                      <span style={{ width: '130px' }}><strong>{mgrName(id)}</strong></span>
-                      <span>Title: {pc(o[k].champNow)} → <span style={{ color: '#15803d' }}>{pc(o[k].champWin)}</span> win / <span style={{ color: '#b91c1c' }}>{pc(o[k].champLose)}</span> loss</span>
-                      <span>Dinner: {pc(o[k].lastNow)} → <span style={{ color: '#15803d' }}>{pc(o[k].lastWin)}</span> / <span style={{ color: '#b91c1c' }}>{pc(o[k].lastLose)}</span></span>
-                    </div>
-                  ))}
+                <div style={{ marginTop: '8px', paddingTop: '8px', borderTop: '1px dashed #cfe2ff' }}>
+                  <div style={{ fontWeight: 700, color: '#0e74de', fontSize: '12px', marginBottom: '4px' }}>Both paths</div>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {[[p.a, 'a'], [p.b, 'b']].map(([wid, k]) => {
+                      const upd = {};
+                      [p.a, p.b].forEach(id => { const r0 = rows.find(x => x.id === id); const t0 = table.find(x => x.id === id) || { w: 0, l: 0, t: 0 }; const win = id === wid; upd[id] = { w: (r0 ? r0.w : 0) + (win ? 1 : 0), rec: `${t0.w + (win ? 1 : 0)}-${t0.l + (win ? 0 : 1)}${t0.t ? '-' + t0.t : ''}` }; });
+                      const order = rows.map(r0 => ({ id: r0.id, w: upd[r0.id] ? upd[r0.id].w : r0.w, pf: r0.pf })).sort((x, y) => y.w - x.w || y.pf - x.pf);
+                      const br2 = branches && branches[i] ? branches[i][k] : null;
+                      const stat2 = id => {
+                        const ix = idxOf[id];
+                        if (!br2 || ix === undefined) return null;
+                        return { title: br2.clinch[ix] ? 'Clinched' : !br2.canWin[ix] ? 'Eliminated' : 'Alive', dinner: br2.locked[ix] ? 'Buying' : !br2.canLast[ix] ? 'Safe' : 'In danger' };
+                      };
+                      return (
+                        <div key={k} style={{ flex: 1, minWidth: '270px', border: '1px solid #e2e8f0', borderRadius: '6px', padding: '6px 8px', background: '#f8fafc' }}>
+                          <div style={{ fontSize: '12px', fontWeight: 700, marginBottom: '2px' }}>If {mgrName(wid)} wins</div>
+                          {[p.a, p.b].map(id => {
+                            const side = id === p.a ? 'a' : 'b', win = id === wid;
+                            const champ = win ? o[side].champWin : o[side].champLose, last = win ? o[side].lastWin : o[side].lastLose;
+                            const st = stat2(id);
+                            return (
+                              <div key={id} style={{ fontSize: '11px', padding: '2px 0' }}>
+                                <strong>{mgrName(id)}</strong> {upd[id].rec} · #{order.findIndex(x => x.id === id) + 1}
+                                <div style={{ color: '#475569' }}>🏆 Title {pc(champ)}{st ? ` · ${st.title}` : ''} &nbsp;🍽️ Dinner {pc(last)}{st ? ` · ${st.dinner}` : ''}</div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div style={small}>Rank is measured against today's standings, before the week's other games are played.</div>
                 </div>
               )}
             </div>
@@ -6730,17 +6834,24 @@ function NewsletterBuilder({ unlocked, live, eff, trades }) {
   const [exporting, setExporting] = useState(false);
   const [mode, setMode] = useState('reg');
   const [roundIdx, setRoundIdx] = useState(0);
+  const [legIdx, setLegIdx] = useState(0);
   const pgames = live.parsed.pgames || [];
   const playoffLeagues = availableLeagues.filter(l => BRACKET_CFG[l.id] || l.id === 'football2');
   const isDinner = mode === 'playoff' && leagueId === 'football2';
   const bracketNow = useMemo(() => (BRACKET_CFG[leagueId] ? buildBracket(leagueId, live.parsed.games, pgames) : null), [leagueId, live.parsed.games, pgames]);
-  useEffect(() => { if (bracketNow && !bracketNow.incomplete) setRoundIdx(bracketNow.current); }, [leagueId, bracketNow && bracketNow.current, mode]);
+  const defaultLeg = (() => {
+    if (!bracketNow || bracketNow.incomplete) return 0;
+    const r = bracketNow.rounds[bracketNow.current];
+    const played = Math.max(0, ...r.matches.map(m => m.played || 0));
+    return Math.min(played, r.weeks.length - 1);
+  })();
+  useEffect(() => { if (bracketNow && !bracketNow.incomplete) { setRoundIdx(bracketNow.current); setLegIdx(defaultLeg); } }, [leagueId, bracketNow && bracketNow.current, defaultLeg, mode]);
   function switchMode(m) {
     setMode(m);
     if (m === 'playoff' && !BRACKET_CFG[leagueId] && leagueId !== 'football2' && playoffLeagues.length) setLeagueId(playoffLeagues[0].id);
   }
   const playoffRound = bracketNow && bracketNow.rounds && bracketNow.rounds[roundIdx];
-  const issueTag = mode === 'playoff' && !isDinner ? (playoffRound ? playoffRound.name : 'Playoffs') : `Week ${week}`;
+  const issueTag = mode === 'playoff' && !isDinner ? (playoffRound ? playoffRound.name + (legIdx > 0 ? ' Week ' + playoffRound.weeks[Math.min(legIdx, playoffRound.weeks.length - 1)] : '') : 'Playoffs') : `Week ${week}`;
   const gamesFor = id => (PLAYOFF_CFG[id] || LAST_CFG[id] || {}).games || 0;
   const [regGames, setRegGames] = useState(() => gamesFor(leagueId));
   useEffect(() => { setRegGames(gamesFor(leagueId)); }, [leagueId]);
@@ -6878,9 +6989,11 @@ function NewsletterBuilder({ unlocked, live, eff, trades }) {
           </div>
           {mode === 'playoff' && !isDinner ? (
             <div>
-              <label className="block text-xs text-slate-500 mb-1">Round</label>
-              <select value={roundIdx} onChange={e => setRoundIdx(parseInt(e.target.value, 10))} className="w-full bg-white border border-sky-200 rounded-md px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-400">
-                {BRACKET_CFG[leagueId] ? BRACKET_CFG[leagueId].rounds.map((r, i) => <option key={i} value={i}>{r.name} ({roundLabel(r)})</option>) : null}
+              <label className="block text-xs text-slate-500 mb-1">Issue</label>
+              <select value={`${roundIdx}-${legIdx}`} onChange={e => { const [a, b] = e.target.value.split('-').map(x => parseInt(x, 10)); setRoundIdx(a); setLegIdx(b); }} className="w-full bg-white border border-sky-200 rounded-md px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-sky-400">
+                {BRACKET_CFG[leagueId] ? BRACKET_CFG[leagueId].rounds.flatMap((r, i) => r.weeks.map((w, l) => (
+                  <option key={`${i}-${l}`} value={`${i}-${l}`}>{l === 0 ? `${r.name} preview (${roundLabel(r)})` : `${r.name} · Week ${w} update`}</option>
+                ))) : null}
               </select>
             </div>
           ) : (
@@ -6941,7 +7054,7 @@ function NewsletterBuilder({ unlocked, live, eff, trades }) {
         {isDinner
           ? <DinnerNewsletterDoc leagueId={leagueId} week={week} matchups={matchups} eff={eff} games={live.parsed.games} regGames={regGames} trades={trades || []} />
           : mode === 'playoff'
-          ? <PlayoffNewsletterDoc leagueId={leagueId} roundIdx={roundIdx} eff={eff} games={live.parsed.games} pgames={pgames} trades={trades || []} />
+          ? <PlayoffNewsletterDoc leagueId={leagueId} roundIdx={roundIdx} leg={legIdx} eff={eff} games={live.parsed.games} pgames={pgames} trades={trades || []} />
           : <NewsletterDoc leagueId={leagueId} week={week} matchups={matchups} eff={eff} games={live.parsed.games} regGames={regGames} trades={trades || []} />}
       </div>
     </div>
